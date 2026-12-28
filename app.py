@@ -4,6 +4,10 @@ import tempfile
 import os
 import io
 import zipfile
+import fitz
+import pytesseract
+
+from PIL import Image
 from markitdown import MarkItDown
 
 st.set_page_config(
@@ -13,11 +17,11 @@ st.set_page_config(
 )
 
 st.title("📄 Document to Markdown Converter")
-st.caption("Powered by Microsoft MarkItDown")
+st.caption("Microsoft MarkItDown + English OCR")
 st.divider()
 
 uploaded_files = st.file_uploader(
-    "Upload multiple documents",
+    "Upload documents",
     type=[
         "pdf", "docx", "pptx", "xlsx",
         "xls", "csv", "html", "txt",
@@ -26,10 +30,40 @@ uploaded_files = st.file_uploader(
     accept_multiple_files=True
 )
 
+
+def convert_pdf_ocr(file_path):
+    doc = fitz.open(file_path)
+    pages = []
+
+    for page_number, page in enumerate(doc, start=1):
+        text = page.get_text().strip()
+
+        if not text:
+            pix = page.get_pixmap(
+                matrix=fitz.Matrix(2, 2),
+                alpha=False
+            )
+            image = Image.open(
+                io.BytesIO(pix.tobytes("png"))
+            )
+            text = pytesseract.image_to_string(
+                image, lang="eng"
+            ).strip()
+
+        pages.append(
+            f"## Page {page_number}\n\n{text}"
+        )
+
+    doc.close()
+    return "\n\n".join(pages)
+
+
 if "results" not in st.session_state:
     st.session_state.results = {}
 
+
 if uploaded_files:
+
     st.info(f"{len(uploaded_files)} document(s) selected.")
 
     if st.button("Convert All Documents", type="primary"):
@@ -40,10 +74,11 @@ if uploaded_files:
         progress = st.progress(0)
 
         for index, uploaded in enumerate(uploaded_files):
+
             temp_path = None
 
             try:
-                suffix = os.path.splitext(uploaded.name)[1]
+                suffix = os.path.splitext(uploaded.name)[1].lower()
 
                 with tempfile.NamedTemporaryFile(
                     delete=False, suffix=suffix
@@ -52,33 +87,51 @@ if uploaded_files:
                     temp_path = temp.name
 
                 with st.spinner(f"Converting {uploaded.name}..."):
-                    result = converter.convert(temp_path)
-                    markdown = result.text_content
 
-                output_name = os.path.splitext(
-                    os.path.basename(uploaded.name)
-                )[0] + ".md"
+                    if suffix == ".pdf":
 
-                st.session_state.results[
-                    f"{index}_{output_name}"
-                ] = {
-                    "name": output_name,
-                    "content": markdown
-                }
+                        markdown = convert_pdf_ocr(temp_path)
+
+                        if not markdown.strip():
+                            raise ValueError(
+                                "No text could be extracted."
+                            )
+
+                    else:
+                        result = converter.convert(temp_path)
+                        markdown = result.text_content
+
+                    output_name = (
+                        os.path.splitext(
+                            os.path.basename(uploaded.name)
+                        )[0] + ".md"
+                    )
+
+                    st.session_state.results[
+                        f"{index}_{output_name}"
+                    ] = {
+                        "name": output_name,
+                        "content": markdown
+                    }
 
             except Exception as e:
-                st.error(f"Failed: {uploaded.name} - {e}")
+                st.error(
+                    f"Failed: {uploaded.name} - {e}"
+                )
 
             finally:
                 if temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
 
-            progress.progress((index + 1) / len(uploaded_files))
+            progress.progress(
+                (index + 1) / len(uploaded_files)
+            )
 
         st.success(
-            f"Conversion completed: "
-            f"{len(st.session_state.results)} document(s)."
+            f"Converted {len(st.session_state.results)} "
+            "document(s) successfully."
         )
+
 
 if st.session_state.results:
 
@@ -104,8 +157,6 @@ if st.session_state.results:
         mime="application/zip",
         type="primary"
     )
-
-    st.divider()
 
     for key, item in st.session_state.results.items():
 
