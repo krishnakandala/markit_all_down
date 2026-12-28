@@ -1,2 +1,5 @@
 streamlit
 markitdown[all]
+pytesseract
+pymupdf
+Pillow
