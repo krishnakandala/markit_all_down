@@ -17,7 +17,7 @@ st.set_page_config(
 )
 
 st.title("📄 Document to Markdown Converter")
-st.caption("Microsoft MarkItDown + English OCR")
+st.caption("Microsoft MarkItDown + English OCR | Edit & Anonymize")
 st.divider()
 
 uploaded_files = st.file_uploader(
@@ -58,8 +58,20 @@ def convert_pdf_ocr(file_path):
     return "\n\n".join(pages)
 
 
+def anonymize_text(text, rules):
+    """Replace all terms based on anonymization rules."""
+    for original, replacement in rules.items():
+        if original.strip():
+            text = text.replace(original, replacement)
+    return text
+
+
+# Initialize session states
 if "results" not in st.session_state:
     st.session_state.results = {}
+
+if "anonymization_rules" not in st.session_state:
+    st.session_state.anonymization_rules = {}
 
 
 if uploaded_files:
@@ -111,7 +123,8 @@ if uploaded_files:
                         f"{index}_{output_name}"
                     ] = {
                         "name": output_name,
-                        "content": markdown
+                        "content": markdown,
+                        "edited_content": markdown  # editable copy
                     }
 
             except Exception as e:
@@ -133,11 +146,70 @@ if uploaded_files:
         )
 
 
+# ============================================
+# RESULTS SECTION - Edit & Anonymize Features
+# ============================================
 if st.session_state.results:
 
     st.divider()
     st.subheader("Conversion Results")
 
+    # ========================================
+    # FEATURE 2: ANONYMIZATION PANEL
+    # ========================================
+    with st.expander("🔒 Anonymize Terms (Find & Replace)", expanded=False):
+        st.markdown("Add terms to replace across **all** documents before downloading.")
+
+        col1, col2, col3 = st.columns([3, 3, 1])
+
+        with col1:
+            new_term = st.text_input("Original term", placeholder="e.g., Acme Corp")
+        with col2:
+            new_replacement = st.text_input("Replace with", placeholder="e.g., [ORG_1]")
+        with col3:
+            st.markdown("<br>", unsafe_allow_html=True)
+            if st.button("➕ Add Rule", use_container_width=True):
+                if new_term.strip():
+                    st.session_state.anonymization_rules[new_term.strip()] = new_replacement.strip()
+                    st.rerun()
+                else:
+                    st.warning("Enter a term to replace.")
+
+        # Show existing rules
+        if st.session_state.anonymization_rules:
+            st.markdown("**Active Rules:**")
+            rules_df = {
+                "Original Term": list(st.session_state.anonymization_rules.keys()),
+                "Replacement": list(st.session_state.anonymization_rules.values())
+            }
+            st.table(rules_df)
+
+            # Show match counts across all documents
+            st.markdown("**Match Preview:**")
+            for term, replacement in st.session_state.anonymization_rules.items():
+                total_matches = 0
+                for key, item in st.session_state.results.items():
+                    count = item["edited_content"].count(term)
+                    total_matches += count
+                st.text(f"  '{term}' → '{replacement}' : {total_matches} occurrence(s)")
+
+            col_apply, col_clear = st.columns(2)
+            with col_apply:
+                if st.button("✅ Apply Anonymization to All", type="primary", use_container_width=True):
+                    for key, item in st.session_state.results.items():
+                        item["edited_content"] = anonymize_text(
+                            item["edited_content"],
+                            st.session_state.anonymization_rules
+                        )
+                    st.success("Anonymization applied to all documents!")
+            with col_clear:
+                if st.button("🗑️ Clear All Rules", use_container_width=True):
+                    st.session_state.anonymization_rules = {}
+                    st.rerun()
+
+    # ========================================
+    # DOWNLOAD ALL AS ZIP
+    # ========================================
     zip_buffer = io.BytesIO()
 
     with zipfile.ZipFile(
@@ -147,7 +219,7 @@ if st.session_state.results:
         for key, item in st.session_state.results.items():
             zip_file.writestr(
                 item["name"],
-                item["content"]
+                item["edited_content"]
             )
 
     st.download_button(
@@ -158,16 +230,35 @@ if st.session_state.results:
         type="primary"
     )
 
+    # ========================================
+    # FEATURE 1: EDITABLE MARKDOWN PER DOCUMENT
+    # ========================================
     for key, item in st.session_state.results.items():
 
-        with st.expander(f"📄 {item['name']}"):
+        with st.expander(f"📄 {item['name']}", expanded=True):
 
-            st.markdown(item["content"])
+            # Tab for Edit vs Preview
+            tab_edit, tab_preview = st.tabs(["✏️ Edit", "👁️ Preview"])
 
-            st.download_button(
-                "Download Markdown",
-                data=item["content"],
-                file_name=item["name"],
-                mime="text/markdown",
-                key=f"download_{key}"
-            )
+            with tab_edit:
+                edited = st.text_area(
+                    "Edit Markdown",
+                    value=item["edited_content"],
+                    height=400,
+                    key=f"editor_{key}",
+                    label_visibility="collapsed"
+                )
+                # Update the edited content in session state
+                if edited != item["edited_content"]:
+                    st.session_state.results[key]["edited_content"] = edited
+
+                st.download_button(
+                    "💾 Download Edited Markdown",
+                    data=edited,
+                    file_name=item["name"],
+                    mime="text/markdown",
+                    key=f"download_{key}"
+                )
+
+            with tab_preview:
+                st.markdown(item["edited_content"])
