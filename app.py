@@ -1,4 +1,3 @@
-
 import streamlit as st
 import tempfile
 import os
@@ -20,17 +19,28 @@ st.title("📄 Document to Markdown Converter")
 st.caption("Microsoft MarkItDown + English OCR | Edit & Anonymize")
 st.divider()
 
-uploaded_files = st.file_uploader(
-    "Upload documents",
-    type=[
-        "pdf", "docx", "pptx", "xlsx",
-        "xls", "csv", "html", "txt",
-        "json", "xml", "jpg", "jpeg", "png"
-    ],
-    accept_multiple_files=True
-)
+
+# ============================================
+# TOKEN ESTIMATION UTILITY
+# ============================================
+def estimate_tokens(text):
+    """
+    Approximate token count.
+    Rule of thumb: 1 token ~ 4 characters (English) or ~ 0.75 words.
+    """
+    if not text:
+        return 0
+    return max(1, len(text) // 4)
 
 
+def format_token_count(tokens):
+    """Format token count with commas for readability."""
+    return f"{tokens:,}"
+
+
+# ============================================
+# PDF OCR CONVERSION
+# ============================================
 def convert_pdf_ocr(file_path):
     doc = fitz.open(file_path)
     pages = []
@@ -58,6 +68,37 @@ def convert_pdf_ocr(file_path):
     return "\n\n".join(pages)
 
 
+# ============================================
+# FILE TOKEN ESTIMATION
+# ============================================
+def estimate_file_tokens(uploaded_file):
+    """
+    Estimate tokens from an uploaded file.
+    - Text-based files: read content directly.
+    - Binary files (PDF, DOCX, etc.): estimate from file size
+      (binary formats have overhead, text is ~40% of file size).
+    """
+    file_bytes = uploaded_file.getvalue()
+    file_size = len(file_bytes)
+    suffix = os.path.splitext(uploaded_file.name)[1].lower()
+
+    text_extensions = {".txt", ".csv", ".html", ".json", ".xml", ".md"}
+
+    if suffix in text_extensions:
+        try:
+            text_content = file_bytes.decode("utf-8", errors="ignore")
+            return estimate_tokens(text_content)
+        except Exception:
+            return estimate_tokens(int(file_size * 0.5))
+    else:
+        # Binary files: rough estimate that ~40% of file size is text content
+        estimated_text_chars = int(file_size * 0.4)
+        return estimate_tokens(estimated_text_chars)
+
+
+# ============================================
+# ANONYMIZATION FUNCTION
+# ============================================
 def anonymize_text(text, rules):
     """Replace all terms based on anonymization rules."""
     for original, replacement in rules.items():
@@ -66,17 +107,72 @@ def anonymize_text(text, rules):
     return text
 
 
-# Initialize session states
+# ============================================
+# SESSION STATE INIT
+# ============================================
 if "results" not in st.session_state:
     st.session_state.results = {}
 
 if "anonymization_rules" not in st.session_state:
     st.session_state.anonymization_rules = {}
 
+if "file_token_estimates" not in st.session_state:
+    st.session_state.file_token_estimates = {}
 
+
+# ============================================
+# FILE UPLOAD
+# ============================================
+uploaded_files = st.file_uploader(
+    "Upload documents",
+    type=[
+        "pdf", "docx", "pptx", "xlsx",
+        "xls", "csv", "html", "txt",
+        "json", "xml", "jpg", "jpeg", "png"
+    ],
+    accept_multiple_files=True
+)
+
+
+# ============================================
+# SHOW TOKEN ESTIMATE ON UPLOAD
+# ============================================
 if uploaded_files:
 
     st.info(f"{len(uploaded_files)} document(s) selected.")
+
+    # Show per-file token estimates
+    with st.expander("📊 File Size & Token Estimates", expanded=True):
+        total_estimated_tokens = 0
+        for uploaded in uploaded_files:
+            file_size_kb = len(uploaded.getvalue()) / 1024
+            est_tokens = estimate_file_tokens(uploaded)
+            total_estimated_tokens += est_tokens
+
+            if file_size_kb >= 1024:
+                size_display = f"{file_size_kb / 1024:.2f} MB"
+            else:
+                size_display = f"{file_size_kb:.1f} KB"
+
+            st.text(
+                f"  📎 {uploaded.name:<30} | Size: {size_display:<12} | "
+                f"≈ {format_token_count(est_tokens)} tokens (est.)"
+            )
+
+        st.markdown(
+            f"**Total estimated input tokens: ~{format_token_count(total_estimated_tokens)}**"
+        )
+
+    # Store estimates for later comparison
+    st.session_state.file_token_estimates = {}
+    for uploaded in uploaded_files:
+        st.session_state.file_token_estimates[uploaded.name] = estimate_file_tokens(uploaded)
+
+
+# ============================================
+# CONVERT BUTTON
+# ============================================
+if uploaded_files:
 
     if st.button("Convert All Documents", type="primary"):
 
@@ -119,12 +215,23 @@ if uploaded_files:
                         )[0] + ".md"
                     )
 
+                    # Calculate markdown tokens
+                    md_tokens = estimate_tokens(markdown)
+
+                    # Get original file token estimate
+                    original_tokens = st.session_state.file_token_estimates.get(
+                        uploaded.name, 0
+                    )
+
                     st.session_state.results[
                         f"{index}_{output_name}"
                     ] = {
                         "name": output_name,
+                        "original_name": uploaded.name,
                         "content": markdown,
-                        "edited_content": markdown  # editable copy
+                        "edited_content": markdown,
+                        "original_tokens": original_tokens,
+                        "md_tokens": md_tokens,
                     }
 
             except Exception as e:
@@ -147,7 +254,7 @@ if uploaded_files:
 
 
 # ============================================
-# RESULTS SECTION - Edit & Anonymize Features
+# RESULTS SECTION
 # ============================================
 if st.session_state.results:
 
@@ -155,7 +262,51 @@ if st.session_state.results:
     st.subheader("Conversion Results")
 
     # ========================================
-    # FEATURE 2: ANONYMIZATION PANEL
+    # TOKEN SUMMARY TABLE
+    # ========================================
+    with st.expander("📊 Token Analysis", expanded=True):
+        total_original = 0
+        total_md = 0
+        total_edited = 0
+
+        for key, item in st.session_state.results.items():
+            original_tk = item["original_tokens"]
+            md_tk = item["md_tokens"]
+            edited_tk = estimate_tokens(item["edited_content"])
+            total_original += original_tk
+            total_md += md_tk
+            total_edited += edited_tk
+
+            diff = original_tk - md_tk
+            diff_sign = "+" if diff < 0 else ""
+
+            st.text(
+                f"  📎 {item['original_name']}\n"
+                f"     Original file ≈ {format_token_count(original_tk)} tokens  →  "
+                f"Markdown = {format_token_count(md_tk)} tokens  |  "
+                f"Diff: {diff_sign}{format_token_count(diff)} tokens"
+            )
+
+        st.markdown("---")
+        total_diff = total_original - total_md
+        diff_sign = "+" if total_diff < 0 else ""
+        pct = ((total_original - total_md) / total_original * 100) if total_original > 0 else 0
+
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Original (est.)", f"~{format_token_count(total_original)}")
+        col2.metric("Markdown", f"{format_token_count(total_md)}")
+        col3.metric("Difference", f"{diff_sign}{format_token_count(total_diff)}")
+        col4.metric("Reduction", f"{pct:.1f}%")
+
+        # Show current edited tokens (after anonymization may change size)
+        if total_edited != total_md:
+            st.caption(
+                f"⚡ Current edited content: ~{format_token_count(total_edited)} tokens "
+                f"(anonymization/editing changed size by {total_edited - total_md:+,} tokens)"
+            )
+
+    # ========================================
+    # ANONYMIZATION PANEL
     # ========================================
     with st.expander("🔒 Anonymize Terms (Find & Replace)", expanded=False):
         st.markdown("Add terms to replace across **all** documents before downloading.")
@@ -163,9 +314,17 @@ if st.session_state.results:
         col1, col2, col3 = st.columns([3, 3, 1])
 
         with col1:
-            new_term = st.text_input("Original term", placeholder="e.g., Acme Corp")
+            new_term = st.text_input(
+                "Original term",
+                placeholder="e.g., Acme Corp",
+                key="anon_new_term"
+            )
         with col2:
-            new_replacement = st.text_input("Replace with", placeholder="e.g., [ORG_1]")
+            new_replacement = st.text_input(
+                "Replace with",
+                placeholder="e.g., [ORG_1]",
+                key="anon_new_replacement"
+            )
         with col3:
             st.markdown("<br>", unsafe_allow_html=True)
             if st.button("➕ Add Rule", use_container_width=True):
@@ -184,24 +343,36 @@ if st.session_state.results:
             }
             st.table(rules_df)
 
-            # Show match counts across all documents
+            # Show match counts
             st.markdown("**Match Preview:**")
             for term, replacement in st.session_state.anonymization_rules.items():
                 total_matches = 0
                 for key, item in st.session_state.results.items():
                     count = item["edited_content"].count(term)
                     total_matches += count
-                st.text(f"  '{term}' → '{replacement}' : {total_matches} occurrence(s)")
+                st.text(
+                    f"  '{term}' → '{replacement}' : {total_matches} occurrence(s)"
+                )
 
             col_apply, col_clear = st.columns(2)
             with col_apply:
-                if st.button("✅ Apply Anonymization to All", type="primary", use_container_width=True):
+                if st.button(
+                    "✅ Apply Anonymization to All",
+                    type="primary",
+                    use_container_width=True
+                ):
                     for key, item in st.session_state.results.items():
                         item["edited_content"] = anonymize_text(
                             item["edited_content"],
                             st.session_state.anonymization_rules
                         )
-                    st.success("Anonymization applied to all documents!")
+                        # Force update the editor widget state
+                        editor_key = f"editor_{key}"
+                        st.session_state[editor_key] = item["edited_content"]
+                    st.success(
+                        "Anonymization applied! "
+                        "Edit further in each document's editor below."
+                    )
             with col_clear:
                 if st.button("🗑️ Clear All Rules", use_container_width=True):
                     st.session_state.anonymization_rules = {}
@@ -231,11 +402,19 @@ if st.session_state.results:
     )
 
     # ========================================
-    # FEATURE 1: EDITABLE MARKDOWN PER DOCUMENT
+    # EDITABLE MARKDOWN PER DOCUMENT
     # ========================================
     for key, item in st.session_state.results.items():
 
         with st.expander(f"📄 {item['name']}", expanded=True):
+
+            # Token info for this document
+            current_tokens = estimate_tokens(item["edited_content"])
+            st.caption(
+                f"Original ≈ {format_token_count(item['original_tokens'])} tokens → "
+                f"Markdown = {format_token_count(item['md_tokens'])} tokens → "
+                f"Current = {format_token_count(current_tokens)} tokens"
+            )
 
             # Tab for Edit vs Preview
             tab_edit, tab_preview = st.tabs(["✏️ Edit", "👁️ Preview"])
@@ -243,14 +422,15 @@ if st.session_state.results:
             with tab_edit:
                 edited = st.text_area(
                     "Edit Markdown",
-                    value=item["edited_content"],
+                    value=st.session_state.get(
+                        f"editor_{key}", item["edited_content"]
+                    ),
                     height=400,
                     key=f"editor_{key}",
                     label_visibility="collapsed"
                 )
                 # Update the edited content in session state
-                if edited != item["edited_content"]:
-                    st.session_state.results[key]["edited_content"] = edited
+                st.session_state.results[key]["edited_content"] = edited
 
                 st.download_button(
                     "💾 Download Edited Markdown",
