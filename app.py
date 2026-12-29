@@ -27,10 +27,17 @@ def estimate_tokens(text):
     """
     Approximate token count.
     Rule of thumb: 1 token ~ 4 characters (English) or ~ 0.75 words.
+    Accepts either a string or an integer character count.
     """
-    if not text:
-        return 0
-    return max(1, len(text) // 4)
+    if isinstance(text, int):
+        char_count = text
+    elif isinstance(text, float):
+        char_count = int(text)
+    else:
+        if not text:
+            return 0
+        char_count = len(text)
+    return max(1, char_count // 4)
 
 
 def format_token_count(tokens):
